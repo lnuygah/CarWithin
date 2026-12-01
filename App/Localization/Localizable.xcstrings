@@ -22472,36 +22472,70 @@
         }
       }
     },
-    "本田" : {
+    "新大洲本田" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Honda"
+            "value" : "Sundiro Honda"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本田"
+            "value" : "新大洲本田"
           }
         }
       }
     },
-    "新大洲本田 NS150GX（25 款）" : {
+    "NS150GX（25 款）" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sundiro Honda NS150GX (2025)"
+            "value" : "NS150GX (2025)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新大洲本田 NS150GX（25 款）"
+            "value" : "NS150GX（25 款）"
+          }
+        }
+      }
+    },
+    "NS150GX（26 款）" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NS150GX (2026)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NS150GX（26 款）"
+          }
+        }
+      }
+    },
+    "新大洲本田 NS150GX（25 款）已通过实车投屏验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表手机互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verified on a real Sundiro Honda NS150GX (2025) instrument. Join the instrument Wi-Fi on your iPhone, open the instrument phone-link page, then start CarPlay here. Audio stays on the iPhone or Bluetooth."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新大洲本田 NS150GX（25 款）已通过实车投屏验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表手机互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。"
           }
         }
       }
@@ -22519,6 +22553,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。仪表 IP 留空时自动取本机网段 .1（默认 192.168.49.1）。投屏窗口为 800×350，使用 iPhone 操作 CarPlay。"
+          }
+        }
+      }
+    },
+    "面向 26 款 7 寸 TFT 仪表的实验适配：先在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。连接时会先短时尝试 mDNS 发现，未发现时自动回退到手动 IP 或本机网段 .1:10930，编码尺寸自动跟随仪表上报。首次测试后请导出诊断日志以便校准 7 寸分辨率与参数。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Experimental profile for the 2026 7-inch TFT instrument: join the instrument Wi-Fi in Settings and quit the official Sundiro Honda app. Tries a brief mDNS lookup before falling back to the manual IP or .1:10930, and follows the reported panel dimensions. Export diagnostic logs after your first ride to fine-tune 7-inch parameters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "面向 26 款 7 寸 TFT 仪表的实验适配：先在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。连接时会先短时尝试 mDNS 发现，未发现时自动回退到手动 IP 或本机网段 .1:10930，编码尺寸自动跟随仪表上报。首次测试后请导出诊断日志以便校准 7 寸分辨率与参数。"
           }
         }
       }

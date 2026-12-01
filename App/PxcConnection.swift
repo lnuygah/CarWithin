@@ -11,9 +11,13 @@ final class PxcConnection: @unchecked Sendable {
     enum Variant: Equatable {
         case standard
         case ns150gx25
+        case ns150gx26
 
-        var isSundiroHonda: Bool { self == .ns150gx25 }
+        var isSundiroHonda: Bool { self == .ns150gx25 || self == .ns150gx26 }
+        var skipsMDNS: Bool { self == .ns150gx25 }
         var packageName: String? { isSundiroHonda ? "com.sundirohonda.app" : nil }
+        var maxCaptureWidth: Int { self == .ns150gx26 ? 2048 : 1920 }
+        var maxCaptureHeight: Int { self == .ns150gx26 ? 1200 : 1080 }
     }
 
     struct MediaSize: Equatable {
@@ -35,6 +39,7 @@ final class PxcConnection: @unchecked Sendable {
         static let clientInfo: UInt32 = 0x10010
         static let phoneCapabilities: UInt32 = 0x10040
         static let querySpeed: UInt32 = 0x10690
+        static let channelAuth: UInt32 = 0x103b0
         static let checkSN: UInt32 = 0x103e0
         static let serialResult: UInt32 = 0x201c0
         static let queryStatus: UInt32 = 0x10430
@@ -117,12 +122,12 @@ final class PxcConnection: @unchecked Sendable {
         let extensionFlag: UInt8
     }
 
-    static func captureConfiguration(_ body: Data) throws -> CaptureConfiguration {
+    static func captureConfiguration(_ body: Data, maxWidth: Int = 1920, maxHeight: Int = 1080) throws -> CaptureConfiguration {
         // The fork accepts older short configurations and unspecified FPS (zero).
         // Encoding is a peer protocol field, not a proven 0/2-only enumeration.
         guard body.count >= 4 else { throw TailingError.protocolFailure("仪表媒体配置缺少完整尺寸") }
         let width = Int(body.uint16LE(0)), height = Int(body.uint16LE(2))
-        guard (240...1920).contains(width), (240...1080).contains(height) else {
+        guard (240...maxWidth).contains(width), (240...maxHeight).contains(height) else {
             throw TailingError.protocolFailure("仪表媒体尺寸超出安全范围：\(width)×\(height)")
         }
         let reportedFPS = body.count >= 8 ? body.uint32LE(4) : nil
@@ -140,12 +145,14 @@ final class PxcConnection: @unchecked Sendable {
     func start() throws {
         if discoversEasyConn {
             // Sundiro Honda NS150GX (2025) hotspot (192.168.49.1) uses fixed PXC port 10930 without mDNS.
-            if !variant.isSundiroHonda, let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
+            // NS150GX (2026) performs a brief 2s mDNS probe first, then falls back to manual IP / .1:10930.
+            let discoveryTimeout: Double = variant == .ns150gx26 ? 2 : 4
+            if !variant.skipsMDNS, let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP, timeout: discoveryTimeout) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
                 log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
             } else {
                 if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
-                if variant.isSundiroHonda {
+                if variant.skipsMDNS {
                     log("\(dashboard) 使用固定探测地址 \(targetIP):\(probePort)")
                 } else {
                     log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
@@ -192,7 +199,7 @@ final class PxcConnection: @unchecked Sendable {
                 let socket = try TailingSocket.create()
                 defer { socket.close() }
                 try socket.connect(localIP: localIP, remoteIP: targetIP, port: probePort, timeout: 3)
-                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": variant.packageName ?? discoveryPackage ?? phone.package])
+                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": discoveryPackage ?? variant.packageName ?? phone.package])
                 try socket.write(TailingProtocol.control(Command.probe, payload: body))
                 let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 4) }
                 let text = String(data: reply.payload, encoding: .utf8) ?? ""
@@ -286,6 +293,9 @@ final class PxcConnection: @unchecked Sendable {
             try checkSerialNumber(socket, request)
         case Command.heartbeat:
             try reply(socket, request, payload: Data())
+        case Command.channelAuth where variant.isSundiroHonda:
+            try reply(socket, request, payload: Data())
+            log("\(dashboard) 通道热点/鉴权信息 0x000103b0（\(request.payload.count) 字节，已脱敏）→ 回空确认 0x000103b1")
         case Command.phoneCapabilities where variant.isSundiroHonda:
             let text = String(data: request.payload, encoding: .utf8) ?? ""
             log("\(dashboard) 仪表能力通告 0x00010040（\(request.payload.count) 字节）\(text.prefix(160)) → 回 0x00010041")
@@ -300,14 +310,15 @@ final class PxcConnection: @unchecked Sendable {
             log(String(format: "\(dashboard) 控制通道指令 0x%08x（%d 字节）→ 回空确认 0x%08x",
                        request.command, request.payload.count, request.command &+ 1))
         default:
-            let snippet = String(data: request.payload, encoding: .utf8)?.prefix(160) ?? ""
+            let rawSnippet = String(data: request.payload, encoding: .utf8)?.prefix(160) ?? ""
+            let snippet = rawSnippet.localizedCaseInsensitiveContains("password") ? "（含敏感字段，已脱敏）" : String(rawSnippet)
             if variant.isSundiroHonda, Self.shouldAutoAckControl(request.command) {
                 try reply(socket, request, payload: Data())
                 log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）%@ → 已自动回确认 0x%08x",
-                           request.command, request.payload.count, String(snippet), request.command &+ 1))
+                           request.command, request.payload.count, snippet, request.command &+ 1))
             } else {
                 log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）%@",
-                           request.command, request.payload.count, String(snippet)))
+                           request.command, request.payload.count, snippet))
             }
         }
     }
@@ -340,7 +351,7 @@ final class PxcConnection: @unchecked Sendable {
             "phoneModel": phone.model,
             "phoneOsVersion": phone.systemVersion,
             "phoneOs": variant.isSundiroHonda ? "Android" : "iOS",
-            "package": variant.packageName ?? phone.package,
+            "package": discoveryPackage ?? variant.packageName ?? phone.package,
             "versionCode": phone.versionCode,
             "token": 0,
             "pubkey": try identity.publicKey().base64EncodedString(),
@@ -401,7 +412,7 @@ final class PxcConnection: @unchecked Sendable {
         case Command.configCapture:
             let body = request.payload
             log("\(dashboard) 媒体配置 command=16，长度=\(body.count)，原始字节=\(body.prefix(64).map { String(format: "%02x", $0) }.joined())")
-            let capture = try Self.captureConfiguration(body)
+            let capture = try Self.captureConfiguration(body, maxWidth: variant.maxCaptureWidth, maxHeight: variant.maxCaptureHeight)
             let size = capture.size
             let width = Int(body.uint16LE(0)), height = Int(body.uint16LE(2))
             let fps = size.fps, encoder = capture.encoder

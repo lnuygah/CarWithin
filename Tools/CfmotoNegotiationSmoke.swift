@@ -25,13 +25,17 @@ func cfmotoNegotiationSmoke() throws {
         + Array(repeating: 0, count: 16) + Array(repeating: 0x41, count: 344))
     let ns150gx = try PxcConnection.captureConfiguration(ns150gxHeader)
     precondition(ns150gx.size == .init(width: 800, height: 350, fps: 30) && ns150gx.encoder == 2 && ns150gx.extensionFlag == 0)
+    // NS150GX (2026) 7" TFT widens capture safety bounds while standard remains capped at 1920x1080.
+    let ns150gx26Wide = try PxcConnection.captureConfiguration(body(2048, 1200, 30), maxWidth: PxcConnection.Variant.ns150gx26.maxCaptureWidth, maxHeight: PxcConnection.Variant.ns150gx26.maxCaptureHeight)
+    precondition(ns150gx26Wide.size == .init(width: 2048, height: 1200, fps: 30))
+    precondition(PxcConnection.Variant.ns150gx26.isSundiroHonda && !PxcConnection.Variant.ns150gx26.skipsMDNS && PxcConnection.Variant.ns150gx25.skipsMDNS)
     precondition(PxcConnection.shouldAutoAckControl(0x00010040) && PxcConnection.shouldAutoAckControl(0x00010490))
     precondition(!PxcConnection.shouldAutoAckControl(0x00010041) && !PxcConnection.shouldAutoAckControl(0x00030040))
     precondition(!PxcConnection.shouldAutoAckControl(0x60000010) && !PxcConnection.shouldAutoAckControl(0x80000010))
     let timeJSON = try TailingProtocol.object(try PxcConnection.timePayload(now: Date(timeIntervalSince1970: 1_700_000_000), timeZone: TimeZone(secondsFromGMT: 28_800)!))
     precondition((timeJSON["time"] as? Int64) == 1_700_000_000_000 || (timeJSON["time"] as? Int) == 1_700_000_000_000)
     precondition((timeJSON["dateTime"] as? String)?.isEmpty == false)
-    for invalid in [Data(), Data([0, 4, 0]), body(0, 480), body(65535, 480), body(800, 0)] {
+    for invalid in [Data(), Data([0, 4, 0]), body(0, 480), body(2048, 1080), body(65535, 480), body(800, 0)] {
         do { _ = try PxcConnection.validatedMediaSize(invalid); fatalError("Accepted invalid PXC media configuration") }
         catch TailingError.protocolFailure { }
     }

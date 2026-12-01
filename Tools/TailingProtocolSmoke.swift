@@ -75,8 +75,10 @@ struct TailingTests {
         defer { probe.close() }
         let phone = TailingPhoneInfo(package: "test", versionCode: 18, model: "iPhone", systemVersion: "18.0",
                                      width: 1600, height: 700, rotation: 1)
-        let connection = PxcConnection(localIP: address, targetIP: address, phone: phone, dashboard: "新大洲本田 NS150GX（25 款）",
-                                       identityProvider: { identity }, discoversEasyConn: false, variant: .ns150gx25, log: { _ in })
+        let capturedLogs = Box<[String]>([])
+        let connection = PxcConnection(localIP: address, targetIP: address, phone: phone, dashboard: "NS150GX（25 款）",
+                                       identityProvider: { identity }, discoversEasyConn: false, variant: .ns150gx25,
+                                       log: { line in capturedLogs.set(capturedLogs.get() + [line]) })
         defer { connection.close() }
         let started = DispatchSemaphore(value: 0)
         let startError = Box<Error?>(nil)
@@ -127,6 +129,9 @@ struct TailingTests {
         try expect(try control(secondary, 0x20000).command == 0x20001, "NS150GX secondary channel")
         let capAck = try control(secondary, 0x10040, identifier: 9, try TailingProtocol.json(["supportFunction": 1, "maxNaviIcon": 80]))
         try expect(capAck.command == 0x10041 && capAck.identifier == 9, "NS150GX 0x10040 ack")
+        let authAck = try control(secondary, 0x103b0, identifier: 13, try TailingProtocol.json(["ssid": "DIRECT-go-SDH-TEST", "password": "SECRET-PASSWORD-123"]))
+        try expect(authAck.command == 0x103b1 && authAck.identifier == 13 && authAck.payload.isEmpty, "NS150GX 0x103b0 ack")
+        try expect(!capturedLogs.get().contains { $0.contains("SECRET-PASSWORD-123") }, "NS150GX 0x103b0 must sanitize password in logs")
         let timeAck = try control(secondary, 0x10450, identifier: 10)
         try expect(timeAck.command == 0x10451 && timeAck.identifier == 10, "NS150GX 0x10450 time reply")
         let timeJSON = try TailingProtocol.object(timeAck.payload)

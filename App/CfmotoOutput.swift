@@ -51,12 +51,13 @@ final class CfmotoOutput {
 
     deinit { stop() }
 
-    func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
+    func start(localAddress: String, localAddressProvider: (() -> String?)? = nil,
+               targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
         stop()
-        let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
-                           phone: phone, profile: profile,
+        let next = Session(queue: queue, localAddress: localAddress, localAddressProvider: localAddressProvider,
+                           targetAddress: targetAddress, phone: phone, profile: profile,
                            onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp)
         session = next
         next.start()
@@ -91,6 +92,7 @@ final class CfmotoOutput {
         private var encoded: Result<H264EncodedFrame, Error>?
 
         private let localAddress: String
+        private let localAddressProvider: (() -> String?)?
         private let targetAddress: String
         private let phone: TailingPhoneInfo
         private var encodeWidth: Int
@@ -112,11 +114,13 @@ final class CfmotoOutput {
         private var lastCodecFailure = -Double.infinity
         private var status = ""
 
-        init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
+        init(queue: DispatchQueue, localAddress: String, localAddressProvider: (() -> String?)? = nil,
+             targetAddress: String, phone: TailingPhoneInfo,
              profile: CfmotoProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
             self.queue = queue
             self.localAddress = localAddress
+            self.localAddressProvider = localAddressProvider
             self.targetAddress = targetAddress
             self.phone = phone
             self.profile = profile
@@ -137,8 +141,34 @@ final class CfmotoOutput {
                 let retryDelays = [1.5, 3.0, 5.0]
                 var disconnectedSince: TimeInterval?
                 let maxReconnectDuration: TimeInterval = 180
+                var activeLocalIP = localAddress
+                var waitingForWiFiLogged = false
                 while active {
-                    let conn = PxcConnection(localIP: localAddress, targetIP: targetAddress,
+                    if let provider = localAddressProvider {
+                        guard let refreshed = provider(), !refreshed.isEmpty else {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if disconnectedSince == nil { disconnectedSince = now }
+                            if let since = disconnectedSince, now - since >= maxReconnectDuration {
+                                onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
+                                report("\(profile.label)持续连接失败，已自动停止")
+                                onGiveUp?()
+                                break
+                            }
+                            if !waitingForWiFiLogged {
+                                onLog("\(profile.label)当前未连接到可用 Wi-Fi，等待仪表热点恢复…")
+                                waitingForWiFiLogged = true
+                            }
+                            report("\(profile.label)等待仪表 Wi-Fi…")
+                            sleepWhileActive(2.0)
+                            continue
+                        }
+                        if refreshed != activeLocalIP {
+                            onLog("\(profile.label)检测到 Wi-Fi IP 变化：\(activeLocalIP) → \(refreshed)")
+                            activeLocalIP = refreshed
+                        }
+                        waitingForWiFiLogged = false
+                    }
+                    let conn = PxcConnection(localIP: activeLocalIP, targetIP: targetAddress,
                                              phone: phone, dashboard: profile.label,
                                              discoversEasyConn: profile.discoversEasyConn,
                                              variant: profile.pxcVariant, log: onLog)
@@ -152,8 +182,16 @@ final class CfmotoOutput {
                             encodeHeight = size.height
                             // 极核逻辑：用仪表报的 fps，码率按 2.5 Mbit/s @25 FPS 线性换算。
                             // 例：仪表报 25 → 2.5 Mbit/s，报 30 → 3.0 Mbit/s。
-                            effectiveFps = profile == .fiveInch ? size.fps : profile.fps
-                            effectiveBitrate = profile == .fiveInch ? CfmotoProfile.bitrate(for: size.fps) : profile.bitrate
+                            if profile == .fiveInch {
+                                effectiveFps = size.fps
+                                effectiveBitrate = CfmotoProfile.bitrate(for: size.fps)
+                            } else if profile.pxcVariant.isSundiroHonda {
+                                effectiveFps = min(size.fps, profile.fps)
+                                effectiveBitrate = profile.bitrate
+                            } else {
+                                effectiveFps = profile.fps
+                                effectiveBitrate = profile.bitrate
+                            }
                             encoder?.invalidate()
                             encoder = nil
                             lastKeyframe = -.infinity
@@ -165,16 +203,33 @@ final class CfmotoOutput {
                         let respondsToEveryPull = profile.pxcVariant.isSundiroHonda
                         while active {
                             try conn.checkHealth()
-                            if respondsToEveryPull { try conn.waitForH264Request() }
-                            let ready = queue.sync { latest != nil }
-                            let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
-                            if !ready || remaining > 0 {
-                                if respondsToEveryPull { try conn.sendEmptyFrame() }
-                                else { Thread.sleep(forTimeInterval: ready ? min(remaining, 0.04) : 0.05) }
-                                continue
+                            let interval = 1.0 / Double(effectiveFps)
+                            if respondsToEveryPull {
+                                try conn.waitForH264Request()
+                                let ready = queue.sync { latest != nil }
+                                if !ready {
+                                    try conn.sendEmptyFrame()
+                                    continue
+                                }
+                                while active {
+                                    try conn.checkHealth()
+                                    let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
+                                    if remaining <= 0 { break }
+                                    Thread.sleep(forTimeInterval: min(remaining, 0.02))
+                                }
+                                guard active else { break }
+                                let now = ProcessInfo.processInfo.systemUptime
+                                nextFrame = (now - nextFrame > interval) ? (now + interval) : (nextFrame + interval)
+                            } else {
+                                let ready = queue.sync { latest != nil }
+                                let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
+                                if !ready || remaining > 0 {
+                                    Thread.sleep(forTimeInterval: ready ? min(remaining, 0.04) : 0.05)
+                                    continue
+                                }
+                                try conn.waitForH264Request()
+                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
                             }
-                            if !respondsToEveryPull { try conn.waitForH264Request() }
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(effectiveFps)
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = latest else { return nil }

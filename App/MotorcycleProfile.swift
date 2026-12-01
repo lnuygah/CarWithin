@@ -3,7 +3,7 @@ import Foundation
 /// Stable IDs are saved independently of menu order. All added profiles await CarWithin road tests.
 enum MotorcycleProfile: String, CaseIterable {
     case cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550
-    case kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, koveInstrument, ns150gx25
+    case kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, koveInstrument, ns150gx25, ns150gx26
 
     enum Transport { case easyConn, yunmo, thinkerRide, shouqu, erya }
     var transport: Transport {
@@ -22,10 +22,10 @@ enum MotorcycleProfile: String, CaseIterable {
             .zontes368G: "升仕 368G", .zontes703RR: "升仕 703RR", .qjSRT550: "钱江 SRT550",
             .kove625X: "凯越 625X", .moriniXCape1200: "摩托莫里尼 X-Cape 1200",
             .kove450Rally: "凯越 450 Rally", .kove800X: "凯越 800X", .shouqu: "首驱 480×208", .koveInstrument: "凯越仪表",
-            .ns150gx25: "新大洲本田 NS150GX（25 款）"]
+            .ns150gx25: "NS150GX（25 款）", .ns150gx26: "NS150GX（26 款）"]
         return CWL(names[self]!)
     }
-    var menuTitle: String { self == .shouqu ? title : title + CWL("（实验）") }
+    var menuTitle: String { self == .shouqu || self == .ns150gx25 ? title : title + CWL("（实验）") }
     var width: Int {
         switch self { case .shouqu: return 960; case .kove625X, .koveInstrument: return 640; case .moriniXCape1200: return 1024
         case .kove450Rally: return 1280; case .kove800X: return 600; case .ns150gx25: return 1600; default: return 1280 }
@@ -47,7 +47,15 @@ enum MotorcycleProfile: String, CaseIterable {
         }
     }
     var instructions: String {
-        var text = self == .shouqu ? CWL("首驱 480×208 已收到实车投屏成功反馈。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。") : CWL("此车型尚未通过 CarWithin 实车验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
+        var text: String
+        switch self {
+        case .shouqu:
+            text = CWL("首驱 480×208 已收到实车投屏成功反馈。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
+        case .ns150gx25:
+            text = CWL("新大洲本田 NS150GX（25 款）已通过实车投屏验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表手机互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
+        default:
+            text = CWL("此车型尚未通过 CarWithin 实车验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
+        }
         if self == .koveInstrument {
             text += "\n" + CWL("适用于官方凯越 App 的 Wi-Fi 仪表方案，尚未确认具体车型。先手动加入仪表 Wi-Fi，IP 与端口按仪表二维码填写；默认画面端口 11111、控制端口 11113。仅支持 JPEG 420，暂不包含蓝牙配网、二维码扫描和车把控制。测试后请导出诊断日志，并反馈车型、仪表固件及官方 App 是否能投屏。")
         }
@@ -57,6 +65,9 @@ enum MotorcycleProfile: String, CaseIterable {
         if self == .ns150gx25 {
             text += "\n" + CWL("在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。仪表 IP 留空时自动取本机网段 .1（默认 192.168.49.1）。投屏窗口为 800×350，使用 iPhone 操作 CarPlay。")
         }
+        if self == .ns150gx26 {
+            text += "\n" + CWL("面向 26 款 7 寸 TFT 仪表的实验适配：先在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。连接时会先短时尝试 mDNS 发现，未发现时自动回退到手动 IP 或本机网段 .1:10930，编码尺寸自动跟随仪表上报。首次测试后请导出诊断日志以便校准 7 寸分辨率与参数。")
+        }
         if transport == .thinkerRide { text += "\n" + CWL("先扫描并选择自己的仪表蓝牙。连接会执行配对和投屏启停，请按仪表提示确认。") }
         if self == .kove450Rally { text += "\n" + CWL("连接过程中，在仪表上长按向上键开启投屏。") }
         if self == .cfmoto675SRR { text += "\n" + CWL("部分固件使用 Wi-Fi Direct；需先确认 iPhone 能加入仪表网络，不能保证所有固件可用。") }
@@ -64,9 +75,15 @@ enum MotorcycleProfile: String, CaseIterable {
         return text
     }
     var pxcProfile: CfmotoProfile {
-        .init(width: width, height: height, fps: 30,
-              bitrate: self == .ns150gx25 ? 4_000_000 : 3_500_000,
-              label: title, discoversEasyConn: true,
-              pxcVariant: self == .ns150gx25 ? .ns150gx25 : .standard)
+        let bitrate: Int
+        let variant: PxcConnection.Variant
+        switch self {
+        case .ns150gx25: bitrate = 4_000_000; variant = .ns150gx25
+        case .ns150gx26: bitrate = 5_000_000; variant = .ns150gx26
+        default: bitrate = 3_500_000; variant = .standard
+        }
+        return .init(width: width, height: height, fps: 30,
+                     bitrate: bitrate, label: title, discoversEasyConn: true,
+                     pxcVariant: variant)
     }
 }

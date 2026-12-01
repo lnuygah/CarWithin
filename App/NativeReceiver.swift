@@ -170,8 +170,11 @@ final class NativeReceiver {
                         versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                         model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                         width: configuration.width, height: configuration.height, rotation: 1)
-                    self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe)
+                    let pxcProfile = profile.pxcProfile
+                    self.motorcyclePXC.start(localAddress: configuration.address,
+                        localAddressProvider: pxcProfile.pxcVariant.isSundiroHonda ? { ReceiverConfiguration.wifiIPv4Address() } : nil,
+                        targetAddress: address, phone: phone,
+                        profile: pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe)
                 } else {
                     let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                     self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
