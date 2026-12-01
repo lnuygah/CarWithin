@@ -22471,6 +22471,57 @@
           }
         }
       }
+    },
+    "本田" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Honda"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本田"
+          }
+        }
+      }
+    },
+    "新大洲本田 NS150GX（25 款）" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sundiro Honda NS150GX (2025)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新大洲本田 NS150GX（25 款）"
+          }
+        }
+      }
+    },
+    "在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。仪表 IP 留空时自动取本机网段 .1（默认 192.168.49.1）。投屏窗口为 800×350，使用 iPhone 操作 CarPlay。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Join the instrument Wi-Fi in Settings and quit the official Sundiro Honda app. Leave the IP blank to use the .1 gateway (default 192.168.49.1). Projection area is 800×350; operate CarPlay on iPhone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在系统设置加入仪表 Wi-Fi 并退出原厂新大洲本田 App。仪表 IP 留空时自动取本机网段 .1（默认 192.168.49.1）。投屏窗口为 800×350，使用 iPhone 操作 CarPlay。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

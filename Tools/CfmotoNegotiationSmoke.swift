@@ -20,6 +20,17 @@ func cfmotoNegotiationSmoke() throws {
     precondition(short.size.width == 800 && short.size.height == 386 && short.size.fps == 25 && short.encoder == 2)
     let unusualFPS = try PxcConnection.captureConfiguration(body(800, 386, UInt32.max))
     precondition(unusualFPS.size.fps == 25)
+    // Captured 376-byte CONFIG_CAPTURE prefix from Sundiro Honda NS150GX (2025) SDH-C6B6A8: 800x350, fps=0, encoder=2, ext=0.
+    let ns150gxHeader = Data([0x20, 0x03, 0x5e, 0x01, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0]
+        + Array(repeating: 0, count: 16) + Array(repeating: 0x41, count: 344))
+    let ns150gx = try PxcConnection.captureConfiguration(ns150gxHeader)
+    precondition(ns150gx.size == .init(width: 800, height: 350, fps: 30) && ns150gx.encoder == 2 && ns150gx.extensionFlag == 0)
+    precondition(PxcConnection.shouldAutoAckControl(0x00010040) && PxcConnection.shouldAutoAckControl(0x00010490))
+    precondition(!PxcConnection.shouldAutoAckControl(0x00010041) && !PxcConnection.shouldAutoAckControl(0x00030040))
+    precondition(!PxcConnection.shouldAutoAckControl(0x60000010) && !PxcConnection.shouldAutoAckControl(0x80000010))
+    let timeJSON = try TailingProtocol.object(try PxcConnection.timePayload(now: Date(timeIntervalSince1970: 1_700_000_000), timeZone: TimeZone(secondsFromGMT: 28_800)!))
+    precondition((timeJSON["time"] as? Int64) == 1_700_000_000_000 || (timeJSON["time"] as? Int) == 1_700_000_000_000)
+    precondition((timeJSON["dateTime"] as? String)?.isEmpty == false)
     for invalid in [Data(), Data([0, 4, 0]), body(0, 480), body(65535, 480), body(800, 0)] {
         do { _ = try PxcConnection.validatedMediaSize(invalid); fatalError("Accepted invalid PXC media configuration") }
         catch TailingError.protocolFailure { }

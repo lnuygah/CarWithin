@@ -8,6 +8,14 @@ import Foundation
 /// 3. 仪表反过来连回手机的三个端口，在 10922 上驱动控制握手（通道选择、身份、SN 校验）；
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
 final class PxcConnection: @unchecked Sendable {
+    enum Variant: Equatable {
+        case standard
+        case ns150gx25
+
+        var isSundiroHonda: Bool { self == .ns150gx25 }
+        var packageName: String? { isSundiroHonda ? "com.sundirohonda.app" : nil }
+    }
+
     struct MediaSize: Equatable {
         let width: Int
         let height: Int
@@ -25,11 +33,21 @@ final class PxcConnection: @unchecked Sendable {
         static let channelControl: UInt32 = 0x10000
         static let channelData: UInt32 = 0x20000
         static let clientInfo: UInt32 = 0x10010
+        static let phoneCapabilities: UInt32 = 0x10040
         static let querySpeed: UInt32 = 0x10690
         static let checkSN: UInt32 = 0x103e0
+        static let serialResult: UInt32 = 0x201c0
+        static let queryStatus: UInt32 = 0x10430
+        static let queryTime: UInt32 = 0x10450
+        static let updateNotice: UInt32 = 0x104a0
+        static let queryWeather: UInt32 = 0x10630
         static let heartbeat: UInt32 = 0x70000000
         static let probe: UInt32 = 0x70000010
         static let probeAck: UInt32 = 0x70000011
+
+        static let oneWayControlCommands: Set<UInt32> = [
+            0x00040010, 0x00030020, 0x00030030, 0x00030040, 0x000102b0
+        ]
 
         static let configCapture: UInt16 = 16
         static let getVersion: UInt16 = 48
@@ -44,6 +62,7 @@ final class PxcConnection: @unchecked Sendable {
     private var probePort: UInt16 = Port.probe
     private var discoveryPackage: String?
     private let discoversEasyConn: Bool
+    private let variant: Variant
     private let phone: TailingPhoneInfo
     private let dashboard: String
     private let identityProvider: () throws -> TailingIdentity
@@ -58,15 +77,17 @@ final class PxcConnection: @unchecked Sendable {
     private var video: TailingSocket?
     private var configured = false
     private var mediaStarted = false
-    private var frameRequested = false
+    private var pendingFrameRequests = 0
     private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
     private var framesSent = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          discoversEasyConn: Bool = false,
+         variant: Variant = .standard,
          log: @escaping (String) -> Void) {
         self.discoversEasyConn = discoversEasyConn
+        self.variant = variant
         self.localIP = localIP
         self.targetIP = targetIP
         self.phone = phone
@@ -118,12 +139,17 @@ final class PxcConnection: @unchecked Sendable {
 
     func start() throws {
         if discoversEasyConn {
-            if let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
+            // Sundiro Honda NS150GX (2025) hotspot (192.168.49.1) uses fixed PXC port 10930 without mDNS.
+            if !variant.isSundiroHonda, let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
                 log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
             } else {
                 if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
-                log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
+                if variant.isSundiroHonda {
+                    log("\(dashboard) 使用固定探测地址 \(targetIP):\(probePort)")
+                } else {
+                    log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
+                }
             }
             guard !targetIP.isEmpty, targetIP != localIP else { throw TailingError.protocolFailure("未找到仪表地址") }
         }
@@ -158,11 +184,15 @@ final class PxcConnection: @unchecked Sendable {
     private func probe() throws {
         var lastError: Error?
         for attempt in 1...4 {
+            if variant.isSundiroHonda && hasControlPeer {
+                log("\(dashboard) 仪表已回连控制通道，跳过后续 10930 探测")
+                return
+            }
             do {
                 let socket = try TailingSocket.create()
                 defer { socket.close() }
                 try socket.connect(localIP: localIP, remoteIP: targetIP, port: probePort, timeout: 3)
-                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": discoveryPackage ?? phone.package])
+                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": variant.packageName ?? discoveryPackage ?? phone.package])
                 try socket.write(TailingProtocol.control(Command.probe, payload: body))
                 let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 4) }
                 let text = String(data: reply.payload, encoding: .utf8) ?? ""
@@ -174,13 +204,18 @@ final class PxcConnection: @unchecked Sendable {
                 return
             } catch {
                 lastError = error
-                log("\(dashboard) 探测仪表\(targetIP):\(Port.probe) 第 \(attempt) 次失败：\(error.localizedDescription)")
+                log("\(dashboard) 探测仪表\(targetIP):\(probePort) 第 \(attempt) 次失败：\(error.localizedDescription)")
+                if variant.isSundiroHonda && hasControlPeer {
+                    log("\(dashboard) 仪表已回连控制通道，忽略本次 10930 探测失败")
+                    return
+                }
                 if let tailing = error as? TailingError, case .system(_, let code) = tailing, code == EPERM {
                     log("系统拒绝访问局域网（EPERM）。请到 iPhone「设置 → 隐私与安全性 → 本地网络」把 CarWithin 打开后重试。")
                 }
                 if attempt < 4 { Thread.sleep(forTimeInterval: 1.2) }
             }
         }
+        if variant.isSundiroHonda && hasControlPeer { return }
         throw lastError ?? TailingError.timeout("探测仪表")
     }
 
@@ -226,7 +261,8 @@ final class PxcConnection: @unchecked Sendable {
                 }
             }
         } catch {
-            if let tailing = error as? TailingError, case .closed = tailing { return }
+            if let tailing = error as? TailingError, case .closed = tailing,
+               !variant.isSundiroHonda || port != Port.video || isClosed { return }
             if !isClosed { log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)") }
             fail(error)
         }
@@ -237,22 +273,50 @@ final class PxcConnection: @unchecked Sendable {
     private func control(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
         switch request.command {
         case Command.channelControl:
-            try reply(socket, request.command, payload: Data())
+            try reply(socket, request, payload: Data())
+            if variant.isSundiroHonda { log("\(dashboard) 主控制通道握手 0x00010000 → 0x00010001") }
         case Command.channelData:
-            try reply(socket, request.command, payload: Data())
+            try reply(socket, request, payload: Data())
         case Command.clientInfo:
             try clientInfo(socket, request)
         case Command.querySpeed:
             log("\(dashboard) 仪表查询链路速度：\(String(data: request.payload, encoding: .utf8) ?? "")")
-            try reply(socket, request.command, payload: Data())
+            try reply(socket, request, payload: Data())
         case Command.checkSN:
             try checkSerialNumber(socket, request)
         case Command.heartbeat:
-            try reply(socket, request.command, payload: Data())
+            try reply(socket, request, payload: Data())
+        case Command.phoneCapabilities where variant.isSundiroHonda:
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            log("\(dashboard) 仪表能力通告 0x00010040（\(request.payload.count) 字节）\(text.prefix(160)) → 回 0x00010041")
+            try reply(socket, request, payload: Data())
+        case Command.queryTime where variant.isSundiroHonda:
+            try reply(socket, request, payload: Self.timePayload())
+            log("\(dashboard) 收到时间同步请求 0x00010450 → 已回复当前时间 0x00010451")
+        case Command.queryStatus where variant.isSundiroHonda,
+             Command.updateNotice where variant.isSundiroHonda,
+             Command.queryWeather where variant.isSundiroHonda:
+            try reply(socket, request, payload: Data())
+            log(String(format: "\(dashboard) 控制通道指令 0x%08x（%d 字节）→ 回空确认 0x%08x",
+                       request.command, request.payload.count, request.command &+ 1))
         default:
-            log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
-                       request.command, request.payload.count))
+            let snippet = String(data: request.payload, encoding: .utf8)?.prefix(160) ?? ""
+            if variant.isSundiroHonda, Self.shouldAutoAckControl(request.command) {
+                try reply(socket, request, payload: Data())
+                log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）%@ → 已自动回确认 0x%08x",
+                           request.command, request.payload.count, String(snippet), request.command &+ 1))
+            } else {
+                log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）%@",
+                           request.command, request.payload.count, String(snippet)))
+            }
         }
+    }
+
+    static func shouldAutoAckControl(_ command: UInt32) -> Bool {
+        guard command & 1 == 0 else { return false }
+        let highByte = command >> 24
+        guard highByte != 0x60 && highByte != 0x80 else { return false }
+        return !Command.oneWayControlCommands.contains(command)
     }
 
     private func clientInfo(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
@@ -269,14 +333,14 @@ final class PxcConnection: @unchecked Sendable {
         condition.lock(); let identity = self.identity; condition.unlock()
         guard let identity else { throw TailingError.closed }
         let signature = try identity.sign(huid)
-        let replyObject: [String: Any] = [
+        var replyObject: [String: Any] = [
             "pxcVersion": "1.0.2",
             "phoneUUID": identity.phoneID,
             "phoneBrand": "Apple",
             "phoneModel": phone.model,
             "phoneOsVersion": phone.systemVersion,
-            "phoneOs": "iOS",
-            "package": phone.package,
+            "phoneOs": variant.isSundiroHonda ? "Android" : "iOS",
+            "package": variant.packageName ?? phone.package,
             "versionCode": phone.versionCode,
             "token": 0,
             "pubkey": try identity.publicKey().base64EncodedString(),
@@ -286,7 +350,8 @@ final class PxcConnection: @unchecked Sendable {
             "supportFunction": 0,
             "appVersionFingerPrint": "carwithin"
         ]
-        try reply(socket, request.command, payload: try TailingProtocol.json(replyObject))
+        if variant.isSundiroHonda { replyObject["supportFunctionEx"] = 0 }
+        try reply(socket, request, payload: try TailingProtocol.json(replyObject))
         condition.lock()
         self.huid = huid
         condition.broadcast()
@@ -301,14 +366,32 @@ final class PxcConnection: @unchecked Sendable {
         let object = (try? TailingProtocol.object(request.payload)) ?? [:]
         let sn = object["sn"].map { "\($0)" } ?? ""
         log("\(dashboard) SN 校验：\(text)")
-        try reply(socket, request.command, payload: Data())
-        let result: [String: Any] = ["isOk": true, "errCode": 0, "errMsg": "", "id": sn, "client_set": "easy_conn"]
-        try socket.write(TailingProtocol.control(0x201c0, payload: try TailingProtocol.json(result)))
+        try reply(socket, request, payload: Data())
+        let result: [String: Any] = [
+            "isOk": true, "errCode": 0, "errMsg": "", "id": sn,
+            "client_set": variant.isSundiroHonda ? "" : "easy_conn"
+        ]
+        try socket.write(TailingProtocol.control(Command.serialResult, payload: try TailingProtocol.json(result)))
         log("\(dashboard) → SN 校验通过")
     }
 
-    private func reply(_ socket: TailingSocket, _ command: UInt32, payload: Data) throws {
-        try socket.write(TailingProtocol.control(command &+ 1, payload: payload))
+    private func reply(_ socket: TailingSocket, _ request: TailingProtocol.Control, payload: Data) throws {
+        let identifier = variant.isSundiroHonda ? request.identifier : 0
+        try socket.write(TailingProtocol.control(request.command &+ 1, identifier: identifier, payload: payload))
+    }
+
+    static func timePayload(now: Date = Date(), timeZone: TimeZone = .current) throws -> Data {
+        let milliseconds = Int64(now.timeIntervalSince1970 * 1_000)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "dd.MM.yyyy HH:mm:ss:SSS"
+        return try TailingProtocol.json([
+            "time": milliseconds,
+            "currentTime": milliseconds + Int64(timeZone.secondsFromGMT(for: now)) * 1_000,
+            "currentTimeZone": timeZone.identifier,
+            "dateTime": formatter.string(from: now)
+        ])
     }
 
     // MARK: - 媒体面
@@ -359,7 +442,8 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 仪表要求开流，已回 113（等待仪表逐帧拉画面）")
         case Command.dataNext:
             condition.lock()
-            frameRequested = true
+            // Sundiro Honda instruments expect a length reply for every pull, including empty frames.
+            pendingFrameRequests = variant.isSundiroHonda ? pendingFrameRequests + 1 : 1
             condition.broadcast()
             condition.unlock()
         default:
@@ -374,11 +458,11 @@ final class PxcConnection: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(10)
-        while !closed && failure == nil && !frameRequested {
+        while !closed && failure == nil && pendingFrameRequests == 0 {
             if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表逐帧拉取画面") }
         }
         try checkLocked()
-        frameRequested = false
+        pendingFrameRequests -= 1
     }
 
     func sendH264(_ accessUnit: Data) throws {
@@ -386,17 +470,10 @@ final class PxcConnection: @unchecked Sendable {
               accessUnit.prefix(4) == Data([0, 0, 0, 1]) else {
             throw TailingError.protocolFailure("H.264 Annex B 帧无效或过长")
         }
-        condition.lock()
-        guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
-        condition.unlock()
         var packet = Data()
         packet.appendLE(UInt32(accessUnit.count))
         packet.append(accessUnit)
-        do {
-            try socket.write(packet)
-        } catch {
-            throw terminalError(or: TailingError.channel("发送 H.264", error))
-        }
+        try writeVideo(packet)
         condition.lock()
         let count = framesSent + 1
         framesSent = count
@@ -406,6 +483,22 @@ final class PxcConnection: @unchecked Sendable {
         }
     }
 
+    func sendEmptyFrame() throws {
+        try writeVideo(Data(repeating: 0, count: 4))
+    }
+
+    private func writeVideo(_ packet: Data) throws {
+        condition.lock()
+        guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
+        condition.unlock()
+        do {
+            try socket.write(packet)
+        } catch {
+            throw terminalError(or: TailingError.channel("发送 H.264", error))
+        }
+    }
+
+    private var hasControlPeer: Bool { condition.lock(); defer { condition.unlock() }; return huid != nil }
     private var isClosed: Bool { condition.lock(); defer { condition.unlock() }; return closed }
 
     func checkHealth() throws {

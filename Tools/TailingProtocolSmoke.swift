@@ -65,7 +65,109 @@ struct TailingTests {
         }
         try rejectedInstrument()
         try cancelledHandshake()
-        print("PASS: 台铃拆包/合包、长度校验、RSA2048/type1、TCP取消、模拟仪表握手/逐帧拉取/保活/重启、错误型号拒绝、协商中停止")
+        try ns150gx25Session(identity: stableIdentity)
+        print("PASS: 台铃拆包/合包、长度校验、RSA2048/type1、TCP取消、模拟仪表握手/逐帧拉取/保活/重启、错误型号拒绝、协商中停止、NS150GX(25款) PXC会话")
+    }
+
+    private static func ns150gx25Session(identity: TailingIdentity) throws {
+        let address = "127.0.0.1"
+        let probe = try TailingSocket.listening(localIP: address, port: 10930)
+        defer { probe.close() }
+        let phone = TailingPhoneInfo(package: "test", versionCode: 18, model: "iPhone", systemVersion: "18.0",
+                                     width: 1600, height: 700, rotation: 1)
+        let connection = PxcConnection(localIP: address, targetIP: address, phone: phone, dashboard: "新大洲本田 NS150GX（25 款）",
+                                       identityProvider: { identity }, discoversEasyConn: false, variant: .ns150gx25, log: { _ in })
+        defer { connection.close() }
+        let started = DispatchSemaphore(value: 0)
+        let startError = Box<Error?>(nil)
+        DispatchQueue.global().async {
+            defer { started.signal() }
+            do { try connection.start() }
+            catch { startError.set(error) }
+        }
+        func connect(_ port: UInt16) throws -> TailingSocket {
+            let socket = try TailingSocket.create()
+            try socket.connect(localIP: address, remoteIP: address, port: port)
+            return socket
+        }
+        func control(_ socket: TailingSocket, _ command: UInt32, identifier: UInt32 = 0, _ payload: Data = Data()) throws -> TailingProtocol.Control {
+            try socket.write(TailingProtocol.control(command, identifier: identifier, payload: payload))
+            return try TailingProtocol.readControl { try socket.readExactly($0, timeout: 2) }
+        }
+        func media(_ socket: TailingSocket, _ command: UInt16, token: UInt32 = 1, _ payload: Data = Data()) throws -> TailingProtocol.Auxiliary {
+            try socket.write(TailingProtocol.auxiliary(command, token: token, payload: payload))
+            return try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: 2) }
+        }
+
+        let probeSocket = try probe.accept(remoteIP: address)
+        defer { probeSocket.close() }
+        let probeReq = try TailingProtocol.readControl { try probeSocket.readExactly($0, timeout: 2) }
+        try expect(probeReq.command == 0x70000010, "NS150GX 10930 probe command")
+        let probeJSON = try TailingProtocol.object(probeReq.payload)
+        try expect((probeJSON["packageName"] as? String) == "com.sundirohonda.app", "NS150GX probe packageName")
+        try probeSocket.write(TailingProtocol.control(0x70000011, payload: TailingProtocol.json(["status": true])))
+
+        let main = try connect(10922)
+        defer { main.close() }
+        try expect(try control(main, 0x10000, identifier: 7).command == 0x10001, "NS150GX primary channel")
+        let infoAck = try control(main, 0x10010, identifier: 8, try TailingProtocol.json([
+            "HUName": "SDH-C6B6A8", "HUID": "CRCP48250706317", "channel": "66660748", "flavor": 65584
+        ]))
+        try expect(infoAck.command == 0x10011 && infoAck.identifier == 8, "NS150GX clientInfo reply")
+        let infoJSON = try TailingProtocol.object(infoAck.payload)
+        try expect((infoJSON["package"] as? String) == "com.sundirohonda.app", "NS150GX clientInfo package")
+        try expect((infoJSON["phoneOs"] as? String) == "Android", "NS150GX clientInfo phoneOs")
+        try expect((infoJSON["supportFunctionEx"] as? Int) == 0, "NS150GX supportFunctionEx")
+
+        let speedAck = try control(main, 0x10690, try TailingProtocol.json(["usbSpeed": 0, "wifiSpeed": 0]))
+        try expect(speedAck.command == 0x10691, "NS150GX querySpeed ack")
+
+        let secondary = try connect(10922)
+        defer { secondary.close() }
+        try expect(try control(secondary, 0x20000).command == 0x20001, "NS150GX secondary channel")
+        let capAck = try control(secondary, 0x10040, identifier: 9, try TailingProtocol.json(["supportFunction": 1, "maxNaviIcon": 80]))
+        try expect(capAck.command == 0x10041 && capAck.identifier == 9, "NS150GX 0x10040 ack")
+        let timeAck = try control(secondary, 0x10450, identifier: 10)
+        try expect(timeAck.command == 0x10451 && timeAck.identifier == 10, "NS150GX 0x10450 time reply")
+        let timeJSON = try TailingProtocol.object(timeAck.payload)
+        try expect((timeJSON["dateTime"] as? String)?.isEmpty == false, "NS150GX time JSON dateTime")
+        let unknownEvenAck = try control(secondary, 0x10490, identifier: 11)
+        try expect(unknownEvenAck.command == 0x10491 && unknownEvenAck.identifier == 11, "NS150GX unknown even command auto-ack")
+        // One-way notification must not send a reply before the next heartbeat ack.
+        try secondary.write(TailingProtocol.control(0x00030040, payload: Data()))
+        let hbAck = try control(secondary, 0x70000000, identifier: 12)
+        try expect(hbAck.command == 0x70000001 && hbAck.identifier == 12, "NS150GX one-way skipped & heartbeat acked")
+
+        let aux = try connect(10921)
+        defer { aux.close() }
+        let configBody = Data([0x20, 0x03, 0x5e, 0x01, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0]
+            + Array(repeating: 0, count: 16) + Array(repeating: 0x41, count: 344))
+        let configAck = try media(aux, 16, token: 42, configBody)
+        try expect(configAck.command == 17 && configAck.token == 42 && configAck.payload == Data([2, 0, 0, 0, 0x20, 0x03, 0x5e, 0x01, 0]), "NS150GX 800x350 media config reply")
+        let startAck = try media(aux, 112, token: 43)
+        try expect(startAck.command == 113 && startAck.token == 43, "NS150GX media dataStart reply")
+
+        let video = try connect(10920)
+        defer { video.close() }
+        try expect(started.wait(timeout: .now() + 4) == .success, "NS150GX handshake completed")
+        if let error = startError.get() { throw error }
+        try expect(connection.mediaSize == .init(width: 800, height: 350, fps: 30), "NS150GX negotiated 800x350@30")
+
+        // Pull 1: empty frame response (4 zero bytes)
+        try video.write(TailingProtocol.auxiliary(114, token: 100))
+        try connection.waitForH264Request()
+        try connection.sendEmptyFrame()
+        try expect(try video.readExactly(4, timeout: 2) == Data([0, 0, 0, 0]), "NS150GX empty frame reply")
+
+        // Pull 2: real H.264 Annex-B frame without timestamp trailer
+        let sample = Data([0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, 0, 0, 0, 1, 0x65, 0x88])
+        try video.write(TailingProtocol.auxiliary(114, token: 101))
+        try connection.waitForH264Request()
+        try connection.sendH264(sample)
+        let header = try video.readExactly(4, timeout: 2)
+        try expect(Int(header.uint32LE(0)) == sample.count, "NS150GX H.264 frame length")
+        try expect(try video.readExactly(sample.count, timeout: 2) == sample, "NS150GX H.264 frame bytes")
+        print("PASS: 新大洲本田 NS150GX（25 款）完整 PXC 模拟仪表会话（10930/10922/10921/10920、0x10040/0x10450、800×350、空帧与 H.264）")
     }
 
     private static func frames() throws {

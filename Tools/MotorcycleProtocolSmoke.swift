@@ -10,8 +10,13 @@ private final class Box<T>: @unchecked Sendable {
     func get() -> T { lock.lock(); defer { lock.unlock() }; return value }
     func set(_ value: T) { lock.lock(); self.value = value; lock.unlock() }
 }
+enum PxcConnection {
+    enum Variant: Equatable { case standard, ns150gx25 }
+}
 struct CfmotoProfile {
-    let width: Int; let height: Int; let fps: Int; let bitrate: Int; let label: String; var discoversEasyConn = false
+    let width: Int; let height: Int; let fps: Int; let bitrate: Int; let label: String
+    var discoversEasyConn = false
+    var pxcVariant: PxcConnection.Variant = .standard
 }
 struct ConfigurationError: Error { let message: String; init(_ message: String) { self.message = message } }
 final class ThinkerRideBLE {
@@ -21,7 +26,10 @@ final class ThinkerRideBLE {
 }
 @main struct MotorcycleProtocolTests {
     static func main() throws {
-        try expect(MotorcycleProfile.allCases.count == 15, "profile list")
+        try expect(MotorcycleProfile.allCases.count == 16, "profile list")
+        let honda = MotorcycleProfile.ns150gx25.pxcProfile
+        try expect(honda.pxcVariant == .ns150gx25 && honda.discoversEasyConn && honda.width == 1600 && honda.height == 700 && honda.bitrate == 4_000_000, "NS150GX 2025 uses Sundiro Honda EasyConn variant and 2x 800x350 canvas")
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.pxcVariant != .standard } == [.ns150gx25], "existing motorcycle profiles keep standard PXC variant")
         try expect(MotorcycleProfile.kove625X.transport == .yunmo && MotorcycleProfile.kove450Rally.transport == .thinkerRide, "KOVE transports isolated")
         try expect(MotorcycleProfile.kove450Rally.byteCatBLE && !MotorcycleProfile.kove800X.byteCatBLE, "BLE dialect per model")
         try expect(MotorcycleProfile.benelliTRK.pxcProfile.discoversEasyConn, "new EasyConn discovery gated")
