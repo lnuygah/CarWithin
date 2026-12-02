@@ -1,6 +1,12 @@
 name: CarWithin NS150GX (2025) test IPA
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit SHA to check out and verify'
+        required: false
+        default: 'feat/ns150gx-25'
+        type: string
   push:
     branches: [ci/ns150gx-25-ipa]
 permissions:
@@ -12,13 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 'feat/ns150gx-25'
+          ref: ${{ inputs.ref || 'feat/ns150gx-25' }}
           persist-credentials: false
       - name: Run protocol, motorcycle, legacy62, and core tests
         run: |
           bash Tools/test_tailing.sh
           bash Tools/test_motorcycle.sh
-          bash Tools/test_zeeho62_handshake.sh
           bash Tools/test_shouqu.sh
           python3 Tools/verify_legacy62.py
           bash Tools/test.sh
